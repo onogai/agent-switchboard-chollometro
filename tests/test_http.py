@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 import time
 import uuid
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
@@ -96,6 +97,9 @@ async def call(client, name, **args):
 async def contract(client):
     tools = (await client.list_tools()).tools
     assert {t.name for t in tools} == set(TOOLS)
+    expected_types = {"limit": "number", "minTemp": "number", "page": "number",
+                      "hideExpired": "boolean", "query": "string", "threadId": "string", "format": "string"}
+    defaults = {"page": 1, "hideExpired": True, "format": "toon"}
     for tool in tools:
         props, required = TOOLS[tool.name]
         assert set(tool.inputSchema["properties"]) == props
@@ -104,6 +108,20 @@ async def contract(client):
         assert tool.annotations.destructiveHint is False
         assert tool.annotations.openWorldHint is True
         assert tool.outputSchema is None
+        assert tool.description
+        for key in props:
+            schema = tool.inputSchema["properties"][key]
+            # SDK represents optional minTemp as number | null.
+            if key == "minTemp":
+                assert {item["type"] for item in schema["anyOf"]} == {"number", "null"}
+            else:
+                assert schema["type"] == expected_types[key]
+            assert schema.get("description")
+            if key in defaults:
+                assert schema["default"] == defaults[key]
+        if "limit" in props:
+            assert tool.inputSchema["properties"]["limit"]["default"] == (
+                15 if tool.name == "chollometro_hot_deals" else 20)
         if "format" in props:
             schema = tool.inputSchema["properties"]["format"]
             assert set(schema["enum"]) == {"json", "toon"}
@@ -141,8 +159,12 @@ def test_container(container):
                 detail = json.loads(await call(first, "get_deal", threadId=ident, format="json"))
                 assert str(detail["threadId"]) == ident and "description" in detail and "price" in detail
                 assert isinstance(json.loads(await call(first, "get_comments", threadId=ident, limit=2, format="json")), list)
-                assert (await call(first, "clean_url", threadId=ident)).startswith(("http://", "https://"))
-                assert isinstance(json.loads(await call(first, "search_deals", query="portátil", format="json")), list)
+                merchant_url = urlsplit(await call(first, "clean_url", threadId=ident))
+                assert merchant_url.scheme in ("http", "https") and merchant_url.netloc
+                assert not (merchant_url.hostname == "www.chollometro.com" and merchant_url.path.startswith("/visit/thread/"))
+                results = json.loads(await call(first, "search_deals", query="portátil", format="json"))
+                assert isinstance(results, list) and results
+                assert all(item["id"] and item["title"] and item["url"] for item in results)
     asyncio.run(exercise())
     if mode == "offline":
         processes = [line.split()[-1] for line in docker("top", name, "-eo", "pid,comm").splitlines()[1:]]
