@@ -130,7 +130,7 @@ def test_container(container):
                 assert isinstance(json.loads(await call(first, "search_deals", query="portátil", format="json")), list)
     asyncio.run(exercise())
     if mode == "offline":
-        processes = docker("top", name, "-eo", "comm").splitlines()[1:]
+        processes = [line.split()[-1] for line in docker("top", name, "-eo", "pid,comm").splitlines()[1:]]
         assert processes == ["python"], processes
         docker("exec", name, "python", "-c", "import shutil; assert not shutil.which('node') and not shutil.which('supergateway')")
         docker("restart", "-t", "15", name)
