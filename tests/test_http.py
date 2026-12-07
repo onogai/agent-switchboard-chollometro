@@ -1,0 +1,140 @@
+"""Direct MCP SDK client, against the real container; never uses Switchboard."""
+import asyncio
+from contextlib import asynccontextmanager
+import json
+import os
+import subprocess
+import time
+import uuid
+
+import httpx
+import pytest
+from mcp import ClientSession
+from mcp.client.streamable_http import streamablehttp_client
+
+from tests.fixtures import COMMENT, DEAL, DETAIL, SEARCH
+
+TOOLS = {
+    "chollometro_hot_deals": ({"limit", "minTemp", "format"}, set()),
+    "chollometro_search_deals": ({"query", "page", "hideExpired", "format"}, {"query"}),
+    "chollometro_get_deal": ({"threadId", "format"}, {"threadId"}),
+    "chollometro_get_comments": ({"threadId", "limit", "format"}, {"threadId"}),
+    "chollometro_clean_url": ({"threadId"}, {"threadId"}),
+}
+
+
+def docker(*args):
+    return subprocess.check_output(["docker", *args], text=True).strip()
+
+
+@pytest.fixture
+def container():
+    mode = os.getenv("CHOLLOMETRO_TEST_MODE")
+    if mode not in ("offline", "live"):
+        pytest.skip("set CHOLLOMETRO_TEST_MODE=offline or live")
+    name = "chollometro-r1-" + uuid.uuid4().hex[:12]
+    image = os.getenv("CHOLLOMETRO_TEST_IMAGE", "chollometro:r1-test")
+    docker("build", "-t", image, ".")
+    extra = []
+    if mode == "offline":
+        extra = ["-v", os.path.abspath("tests") + ":/app/tests:ro"]
+    try:
+        docker("run", "-d", "--name", name, "--read-only", "--tmpfs", "/tmp:rw,nosuid,noexec,size=128m",
+               "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "-p", "127.0.0.1::8777",
+               *extra, image, *(["python", "-m", "tests.mock_entrypoint"] if mode == "offline" else []))
+        port = docker("port", name, "8777/tcp").rsplit(":", 1)[1]
+        url = f"http://127.0.0.1:{port}"
+        ready(url)
+        yield name, url, mode
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], check=False, capture_output=True)
+
+
+def ready(url):
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        try:
+            if httpx.get(url + "/healthz", timeout=1).status_code == 200:
+                return
+        except httpx.RequestError:
+            pass
+        time.sleep(0.2)
+    raise AssertionError("Container did not become ready")
+
+
+@asynccontextmanager
+async def session(url):
+    async with streamablehttp_client(url + "/mcp", timeout=15, sse_read_timeout=30) as (read, write, _):
+        async with ClientSession(read, write) as client:
+            await client.initialize()
+            yield client
+
+
+async def call(client, name, **args):
+    result = await client.call_tool("chollometro_" + name, args)
+    assert not result.isError, result
+    assert result.structuredContent is None
+    assert len(result.content) == 1 and result.content[0].type == "text"
+    return result.content[0].text
+
+
+async def contract(client):
+    tools = (await client.list_tools()).tools
+    assert {t.name for t in tools} == set(TOOLS)
+    for tool in tools:
+        props, required = TOOLS[tool.name]
+        assert set(tool.inputSchema["properties"]) == props
+        assert set(tool.inputSchema.get("required", [])) == required
+        assert tool.annotations.readOnlyHint is True
+        assert tool.annotations.destructiveHint is False
+        assert tool.annotations.openWorldHint is True
+        assert tool.outputSchema is None
+        if "format" in props:
+            schema = tool.inputSchema["properties"]["format"]
+            assert set(schema["enum"]) == {"json", "toon"}
+            assert schema["default"] == "toon"
+
+
+def test_container(container):
+    name, url, mode = container
+    async def exercise():
+        async with session(url) as first, session(url) as second:
+            await contract(first)
+            await contract(second)
+            if mode == "offline":
+                hot, detail = await asyncio.gather(call(first, "hot_deals", format="json"),
+                                                   call(second, "get_deal", threadId="123", format="json"))
+                assert json.loads(hot) == [DEAL]
+                assert json.loads(detail) == DETAIL
+                assert (await call(first, "hot_deals")).startswith("[CHOLLOS]: count=1")
+                assert await call(first, "hot_deals", minTemp=100) == "[CHOLLOS]: count=0"
+                assert json.loads(await call(first, "search_deals", query="café", page=2, hideExpired=False, format="json")) == [SEARCH]
+                assert (await call(first, "search_deals", query="café")).endswith(SEARCH["url"])
+                assert json.loads(await call(first, "search_deals", query="empty", format="json")) == []
+                assert (await call(first, "get_deal", threadId="123")).endswith("x"*500)
+                assert json.loads(await call(first, "get_comments", threadId="123", format="json")) == [COMMENT]
+                assert await call(first, "get_comments", threadId="123", limit=0) == "[COMENTARIOS]: id=123 count=0"
+                assert await call(first, "clean_url", threadId="123") == "https://merchant.example/item?sku=12"
+                assert (await first.call_tool("chollometro_get_deal", {"threadId": "error"})).isError
+                assert (await first.call_tool("chollometro_get_deal", {})).isError
+            else:
+                deals = json.loads(await call(first, "hot_deals", limit=5, format="json"))
+                assert deals
+                deal = deals[0]
+                ident = str(deal["threadId"])
+                assert ident and deal["title"]
+                detail = json.loads(await call(first, "get_deal", threadId=ident, format="json"))
+                assert str(detail["threadId"]) == ident and "description" in detail and "price" in detail
+                assert isinstance(json.loads(await call(first, "get_comments", threadId=ident, limit=2, format="json")), list)
+                assert await call(first, "clean_url", threadId=ident).startswith(("http://", "https://"))
+                assert isinstance(json.loads(await call(first, "search_deals", query="portátil", format="json")), list)
+    asyncio.run(exercise())
+    if mode == "offline":
+        processes = docker("top", name, "-eo", "comm").splitlines()[1:]
+        assert processes == ["python"], processes
+        docker("exec", name, "python", "-c", "import shutil; assert not shutil.which('node') and not shutil.which('supergateway')")
+        docker("restart", "-t", "15", name)
+        ready(url)
+        asyncio.run(exercise())
+        docker("stop", "-t", "15", name)
+        assert docker("inspect", "-f", "{{.State.ExitCode}}", name) == "0"
