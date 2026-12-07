@@ -135,10 +135,10 @@ class Provider:
             raise ProviderError(f"Chollometro request failed: {type(exc).__name__}") from exc
 
     async def init_session(self):
-        if self._xsrf is not None:
+        if self._xsrf:
             return
         async with self._session_lock:
-            if self._xsrf is not None:
+            if self._xsrf:
                 return
             await self.request("GET", BASE, headers={"accept": HTML})
             token = next((c.value for c in self.http.cookies.jar
@@ -190,5 +190,13 @@ class Provider:
         return parse_search(response.text)
 
     async def merchant_url(self, thread_id):
-        response = await self.request("GET", BASE + "/visit/thread/" + quote(thread_id, safe=""))
+        try:
+            response = await self.request("GET", BASE + "/visit/thread/" + quote(thread_id, safe=""))
+        except ProviderError as exc:
+            cause = exc.__cause__
+            if isinstance(cause, httpx.HTTPStatusError):
+                location = cause.response.headers.get("location")
+                if location:
+                    return clean_url(location)
+            raise
         return clean_url(str(response.url))
