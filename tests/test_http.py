@@ -141,7 +141,7 @@ def test_container(container):
                 detail = json.loads(await call(first, "get_deal", threadId=ident, format="json"))
                 assert str(detail["threadId"]) == ident and "description" in detail and "price" in detail
                 assert isinstance(json.loads(await call(first, "get_comments", threadId=ident, limit=2, format="json")), list)
-                assert await call(first, "clean_url", threadId=ident).startswith(("http://", "https://"))
+                assert (await call(first, "clean_url", threadId=ident)).startswith(("http://", "https://"))
                 assert isinstance(json.loads(await call(first, "search_deals", query="portátil", format="json")), list)
     asyncio.run(exercise())
     if mode == "offline":
