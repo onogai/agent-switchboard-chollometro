@@ -13,7 +13,7 @@ CHOLLOMETRO_TEST_MODE=offline python -m pytest -q tests/test_http.py
 # Explicitly opt in to live external calls:
 CHOLLOMETRO_TEST_MODE=live python -m pytest -q tests/test_http.py
 ```
-Offline tests mount test fixtures/entrypoint only in the test container; the production image excludes tests. Tests bind only an ephemeral loopback port and remove the container in finally. Live tests use the unmodified production entrypoint. Health is local and does not contact the provider.
+Offline tests stage only the required test fixtures/entrypoint in a temporary directory with explicit read permissions and mount it read-only in the test container; the production image excludes tests. Tests bind only an ephemeral loopback port and remove the container in finally. Live tests use the unmodified production entrypoint. Health is local and does not contact the provider.
 
 ## Staging and release
 Use the schema-2 manifest with the current Core installer in a disposable environment. Verify source ID chollometro, existing grants, routing, five tools and get_deal(format="json"). Record whether the installer supports changing repository origin for an existing managed add-on. Before any separately authorized production cutover, verify replacement and rollback on staging (restore previous pinned origin/commit and source registration, or restore the pre-cutover VM snapshot). Do not run a production Task as a smoke test. Independent review, successful ARM64 offline/live tests and Core smoke are release gates.

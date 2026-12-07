@@ -4,6 +4,8 @@ from contextlib import asynccontextmanager
 import json
 import os
 import subprocess
+from pathlib import Path
+import tempfile
 import time
 import uuid
 
@@ -35,23 +37,34 @@ def container():
     name = "chollometro-r1-" + uuid.uuid4().hex[:12]
     image = os.getenv("CHOLLOMETRO_TEST_IMAGE", "chollometro:r1-test")
     docker("build", "-t", image, ".")
-    extra = []
-    if mode == "offline":
-        extra = ["-v", os.path.abspath("tests") + ":/app/tests:ro"]
-    try:
-        docker("run", "-d", "--name", name, "--read-only", "--tmpfs", "/tmp:rw,nosuid,noexec,size=128m",
-               "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "-p", "127.0.0.1::8777",
-               *extra, image, *(["python", "-m", "tests.mock_entrypoint"] if mode == "offline" else []))
-        url = ready(name)
-        yield name, url, mode
-    finally:
-        subprocess.run(["docker", "logs", name], check=False)
-        subprocess.run(["docker", "rm", "-f", name], check=False, capture_output=True)
+    with tempfile.TemporaryDirectory(prefix="chollometro-fixtures-") as directory:
+        extra = []
+        if mode == "offline":
+            # Mount only test inputs, with permissions independent of checkout umask.
+            root = Path(directory)
+            root.chmod(0o755)
+            for filename in ("__init__.py", "fixtures.py", "mock_entrypoint.py"):
+                target = root / filename
+                target.write_bytes((Path("tests") / filename).read_bytes())
+                target.chmod(0o644)
+            extra = ["-v", directory + ":/app/tests:ro"]
+        try:
+            docker("run", "-d", "--name", name, "--read-only", "--tmpfs", "/tmp:rw,nosuid,noexec,size=128m",
+                   "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "-p", "127.0.0.1::8777",
+                   *extra, image, *(["python", "-m", "tests.mock_entrypoint"] if mode == "offline" else []))
+            url = ready(name)
+            yield name, url, mode
+        finally:
+            subprocess.run(["docker", "logs", name], check=False)
+            subprocess.run(["docker", "rm", "-f", name], check=False, capture_output=True)
 
 
 def ready(name):
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
+        state = docker("inspect", "-f", "{{.State.Status}}", name)
+        if state in ("exited", "dead"):
+            raise AssertionError(f"Container {name} {state}; see container logs")
         try:
             port = docker("port", name, "8777/tcp").rsplit(":", 1)[1]
             url = f"http://127.0.0.1:{port}"

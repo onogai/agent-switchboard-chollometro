@@ -15,4 +15,6 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements-test.txt && pip check
       - run: python -m pytest -q tests/test_unit.py
+      # Reproduce restrictive checkout permissions (Lima guest umask).
+      - run: chmod -R go-rwx chollometro tests
       - run: CHOLLOMETRO_TEST_MODE=offline python -m pytest -q tests/test_http.py
