@@ -10,7 +10,7 @@ import uuid
 import httpx
 import pytest
 from mcp import ClientSession
-from mcp.client.streamable_http import streamablehttp_client
+from mcp.client.streamable_http import streamable_http_client
 
 from tests.fixtures import COMMENT, DEAL, DETAIL, SEARCH
 
@@ -64,10 +64,11 @@ def ready(url):
 
 @asynccontextmanager
 async def session(url):
-    async with streamablehttp_client(url + "/mcp", timeout=15, sse_read_timeout=30) as (read, write, _):
-        async with ClientSession(read, write) as client:
-            await client.initialize()
-            yield client
+    async with httpx.AsyncClient(timeout=30) as http:
+        async with streamable_http_client(url + "/mcp", http_client=http) as (read, write, _):
+            async with ClientSession(read, write) as client:
+                await client.initialize()
+                yield client
 
 
 async def call(client, name, **args):
