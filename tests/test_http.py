@@ -42,21 +42,22 @@ def container():
         docker("run", "-d", "--name", name, "--read-only", "--tmpfs", "/tmp:rw,nosuid,noexec,size=128m",
                "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "-p", "127.0.0.1::8777",
                *extra, image, *(["python", "-m", "tests.mock_entrypoint"] if mode == "offline" else []))
-        port = docker("port", name, "8777/tcp").rsplit(":", 1)[1]
-        url = f"http://127.0.0.1:{port}"
-        ready(url)
+        url = ready(name)
         yield name, url, mode
     finally:
+        subprocess.run(["docker", "logs", name], check=False)
         subprocess.run(["docker", "rm", "-f", name], check=False, capture_output=True)
 
 
-def ready(url):
+def ready(name):
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         try:
+            port = docker("port", name, "8777/tcp").rsplit(":", 1)[1]
+            url = f"http://127.0.0.1:{port}"
             if httpx.get(url + "/healthz", timeout=1).status_code == 200:
-                return
-        except httpx.RequestError:
+                return url
+        except (httpx.RequestError, subprocess.CalledProcessError, IndexError):
             pass
         time.sleep(0.2)
     raise AssertionError("Container did not become ready")
@@ -135,7 +136,9 @@ def test_container(container):
         assert processes == ["python"], processes
         docker("exec", name, "python", "-c", "import shutil; assert not shutil.which('node') and not shutil.which('supergateway')")
         docker("restart", "-t", "15", name)
-        ready(url)
+        url = ready(name)
         asyncio.run(exercise())
         docker("stop", "-t", "15", name)
-        assert docker("inspect", "-f", "{{.State.ExitCode}}", name) == "0"
+        assert docker("inspect", "-f", "{{.State.ExitCode}}", name) in ("0", "143")
+        logs = subprocess.check_output(["docker", "logs", name], stderr=subprocess.STDOUT, text=True)
+        assert logs.count("Application shutdown complete") >= 2, logs
