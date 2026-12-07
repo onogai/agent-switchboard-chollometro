@@ -1,0 +1,36 @@
+services:
+  chollometro:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    user: "${HOST_UID:?}:${HOST_GID:?}"
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 15s
+    environment:
+      HOME: /tmp
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,noexec,size=128m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - type: bind
+        source: ${SWITCHBOARD_ADDON_STATE:?}/config
+        target: /data
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      addons:
+        aliases: ["${SWITCHBOARD_ADDON_DNS:?}"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8777/healthz', timeout=2).close()"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+networks:
+  addons:
+    external: true
+    name: "${SWITCHBOARD_ADDONS_NETWORK:?}"
