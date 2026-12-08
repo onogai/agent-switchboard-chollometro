@@ -68,6 +68,8 @@ def response(request):
         return httpx.Response(200, text="" if request.url.params["q"] == "empty" else HTML + HTML)
     if path == "/visit/thread/123":
         return httpx.Response(302, headers={"location": "https://merchant.example/item?tag=affiliate&sku=12"})
+    if path == "/visit/thread/upstream-blocked":
+        return httpx.Response(403)
     if path == "/visit/thread/blocked":
         return httpx.Response(302, headers={"location": "https://merchant.example/blocked?tag=affiliate"})
     if path == "/visit/thread/location":

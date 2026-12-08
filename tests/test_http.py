@@ -3,6 +3,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 import tempfile
@@ -132,6 +133,24 @@ async def contract(client):
             assert schema["default"] == "toon"
 
 
+async def merchant_check(client, ident):
+    result = await client.call_tool("chollometro_clean_url", {"threadId": ident})
+    assert result.structuredContent is None
+    assert len(result.content) == 1 and result.content[0].type == "text"
+    value = result.content[0].text
+    if result.isError:
+        match = re.fullmatch(r"Error executing tool chollometro_clean_url: ([a-zA-Z0-9.-]+) HTTP 403", value)
+        if match:
+            host = match[1].lower().rstrip(".")
+            if host != "chollometro.com" and not host.endswith(".chollometro.com"):
+                return f"EXTERNAL LIMITATION ({host} HTTP 403)"
+        raise AssertionError(value)
+    url = urlsplit(value)
+    assert url.scheme in ("http", "https") and url.netloc
+    assert not (url.hostname == "www.chollometro.com" and url.path.startswith("/visit/thread/"))
+    return "PASS"
+
+
 async def live_checks(client, container_name):
     failures = []
 
@@ -142,7 +161,7 @@ async def live_checks(client, container_name):
             failures.append(f"{name}: {exc}")
             print(f"{name}: FAIL")
             return None
-        print(f"{name}: PASS")
+        print(f"{name}: {value if name == 'clean_url' else 'PASS'}")
         return value
 
     async def hot():
@@ -169,9 +188,7 @@ async def live_checks(client, container_name):
         assert all(item["id"] and item["title"] and item["url"] for item in results)
 
     async def merchant():
-        url = urlsplit(await call(client, "clean_url", threadId=ident))
-        assert url.scheme in ("http", "https") and url.netloc
-        assert not (url.hostname == "www.chollometro.com" and url.path.startswith("/visit/thread/"))
+        return await merchant_check(client, ident)
 
     async def batch():
         selected = ids[:3]
@@ -239,6 +256,10 @@ def test_container(container):
                 assert (await first.call_tool("chollometro_get_deal", {"threadId": "missing", "format": "json"})).isError
                 blocked = await first.call_tool("chollometro_clean_url", {"threadId": "blocked"})
                 assert blocked.isError and "merchant.example HTTP 403" in blocked.content[0].text
+                assert await merchant_check(first, "blocked") == "EXTERNAL LIMITATION (merchant.example HTTP 403)"
+                assert await merchant_check(first, "123") == "PASS"
+                with pytest.raises(AssertionError, match=r"www\.chollometro\.com HTTP 403"):
+                    await merchant_check(first, "upstream-blocked")
                 assert await call(first, "clean_url", threadId="location") == "https://shop.example/item?sku=12"
                 assert (await first.call_tool("chollometro_get_deal", {"threadId": "error"})).isError
                 assert (await first.call_tool("chollometro_get_deal", {})).isError

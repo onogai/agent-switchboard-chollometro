@@ -94,6 +94,10 @@ def test_batch_projection_and_bounds():
             "merchant": None, "description": "<p>Uno &amp; dos</p><p>Tres<img src='secret'></p>"
             "<script>hidden</script><style>hidden</style><p>" + "ñ" * 4000 + "</p>"}
     result = json.loads(batch_json([deal]))["deals"][0]
+    inline = {**deal, "description": "<p>Código: <strong>ABC</strong>123</p>"
+              "<p>19<strong>,99</strong> €<br>Solo hoy</p><ul><li>Uno</li><li>Dos</li></ul>"}
+    assert json.loads(batch_json([inline]))["deals"][0]["description"] == (
+        "Código: ABC123 19,99 € Solo hoy Uno Dos")
     assert result == {"threadId": "123", "title": DETAIL["title"], "price": 0,
                       "nextBestPrice": None, "temperature": 0, "merchant": None,
                       "voucherCode": "", "isExpired": False, "url": BASE + DETAIL["url"],

@@ -72,7 +72,13 @@ def plain_description(value):
     soup = BeautifulSoup(value, "html.parser")
     for tag in soup(["script", "style"]):
         tag.decompose()
-    return " ".join(soup.get_text(" ", strip=True).split())
+    # Separate visible blocks, not adjacent inline text (coupon codes, prices).
+    for tag in soup.find_all(["p", "div", "br", "hr", "li", "ul", "ol", "dl", "dt", "dd",
+                              "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "tr", "td", "th",
+                              "section", "article", "figure", "figcaption"]):
+        tag.insert_before(" ")
+        tag.insert_after(" ")
+    return " ".join(soup.get_text().split())
 
 
 def offer_url(value):
