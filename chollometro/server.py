@@ -9,7 +9,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 from starlette.responses import JSONResponse
 
-from .provider import HEADERS, Provider
+from .provider import HEADERS, Provider, ProviderError
 from .serialization import comments_toon, deals_toon, detail_toon, json_text, search_toon
 
 FORMAT = Annotated[Literal["json", "toon"], Field(description="Formato de salida ('json' o 'toon').")]
@@ -50,6 +50,8 @@ def create_app(transport=None):
     ) -> str:
         """Obtiene el detalle completo de un chollo incluyendo cupones, descripción y enlace."""
         deal = await provider.detail(threadId)
+        if deal is None and format == "toon":
+            raise ProviderError("Deal not found")
         return json_text(deal) if format == "json" else detail_toon(deal)
 
     @mcp.tool(annotations=READ_ONLY, structured_output=False)

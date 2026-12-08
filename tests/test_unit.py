@@ -44,8 +44,15 @@ def test_provider():
             assert await p.search("café", 2, False) == [SEARCH]
             assert requests[-1].url.params == httpx.QueryParams("q=caf%C3%A9&page=2&hide_expired=0")
             assert await p.merchant_url("123") == "https://merchant.example/item?sku=12"
-            with pytest.raises(ProviderError, match="503"):
+            assert await p.detail("removed") is None
+            for ident in ("missing", "invalid"):
+                with pytest.raises(ProviderError, match="Invalid deal response"):
+                    await p.detail(ident)
+            with pytest.raises(ProviderError, match=r"www\.chollometro\.com HTTP 503"):
                 await p.detail("error")
+            with pytest.raises(ProviderError, match=r"^merchant\.example HTTP 403$"):
+                await p.merchant_url("blocked")
+            assert await p.merchant_url("location") == "https://shop.example/item?sku=12"
         assert http.is_closed
     asyncio.run(exercise())
 

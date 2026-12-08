@@ -30,7 +30,9 @@ def response(request):
         if variables["threadId"]["eq"] == "error":
             return httpx.Response(503)
         if "getThread(" in query:
-            return httpx.Response(200, json={"data": {"thread": DETAIL}})
+            ident = variables["threadId"]["eq"]
+            data = {} if ident == "missing" else {"thread": None if ident == "removed" else [] if ident == "invalid" else DETAIL}
+            return httpx.Response(200, json={"data": data})
         assert "GetThreadComments" in query
         return httpx.Response(200, json={"data": {"comments": {"items": [COMMENT][:variables["limit"]]}}})
     if path == "/search":
@@ -39,6 +41,14 @@ def response(request):
         return httpx.Response(200, text="" if request.url.params["q"] == "empty" else HTML + HTML)
     if path == "/visit/thread/123":
         return httpx.Response(302, headers={"location": "https://merchant.example/item?tag=affiliate&sku=12"})
+    if path == "/visit/thread/blocked":
+        return httpx.Response(302, headers={"location": "https://merchant.example/blocked?tag=affiliate"})
+    if path == "/visit/thread/location":
+        return httpx.Response(302, headers={"location": "https://merchant.example/location"})
     if request.url.host == "merchant.example":
+        if path == "/blocked":
+            return httpx.Response(403)
+        if path == "/location":
+            return httpx.Response(403, headers={"location": "https://shop.example/item?tag=affiliate&sku=12"})
         return httpx.Response(200)
     raise AssertionError(f"Unexpected provider request: {request.url}")

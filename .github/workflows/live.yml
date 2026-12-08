@@ -24,4 +24,4 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements-test.txt && pip check
-      - run: CHOLLOMETRO_TEST_MODE=live python -m pytest -v tests/test_http.py
+      - run: CHOLLOMETRO_TEST_MODE=live python -m pytest -v -rP tests/test_http.py

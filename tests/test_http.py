@@ -128,6 +128,59 @@ async def contract(client):
             assert schema["default"] == "toon"
 
 
+async def live_checks(client):
+    failures = []
+
+    async def check(name, run):
+        try:
+            value = await run()
+        except Exception as exc:
+            failures.append(f"{name}: {exc}")
+            print(f"{name}: FAIL")
+            return None
+        print(f"{name}: PASS")
+        return value
+
+    async def hot():
+        deals = json.loads(await call(client, "hot_deals", limit=5, format="json"))
+        assert deals
+        deal = deals[0]
+        ident = str(deal["threadId"])
+        assert deal["threadId"] and ident and deal["title"]
+        return ident
+
+    async def detail():
+        deal = json.loads(await call(client, "get_deal", threadId=ident, format="json"))
+        assert str(deal["threadId"]) == ident
+        assert deal["price"] is None or type(deal["price"]) in (int, float)
+        assert deal["description"] is None or isinstance(deal["description"], str)
+        assert isinstance(deal["isExpired"], bool) and isinstance(deal["status"], str)
+
+    async def comments():
+        assert isinstance(json.loads(await call(client, "get_comments", threadId=ident, limit=2, format="json")), list)
+
+    async def search():
+        results = json.loads(await call(client, "search_deals", query="portátil", format="json"))
+        assert isinstance(results, list) and results
+        assert all(item["id"] and item["title"] and item["url"] for item in results)
+
+    async def merchant():
+        url = urlsplit(await call(client, "clean_url", threadId=ident))
+        assert url.scheme in ("http", "https") and url.netloc
+        assert not (url.hostname == "www.chollometro.com" and url.path.startswith("/visit/thread/"))
+
+    ident = await check("hot_deals", hot)
+    if ident:
+        await check("get_deal", detail)
+        await check("get_comments", comments)
+        await check("clean_url", merchant)
+    else:
+        for name in ("get_deal", "get_comments", "clean_url"):
+            print(f"{name}: BLOCKED (no current thread ID)")
+    await check("search_deals", search)
+    assert not failures, "\n".join(failures)
+
+
 def test_container(container):
     name, url, mode = container
     async def exercise():
@@ -148,23 +201,16 @@ def test_container(container):
                 assert json.loads(await call(first, "get_comments", threadId="123", format="json")) == [COMMENT]
                 assert await call(first, "get_comments", threadId="123", limit=0) == "[COMENTARIOS]: id=123 count=0"
                 assert await call(first, "clean_url", threadId="123") == "https://merchant.example/item?sku=12"
+                assert await call(first, "get_deal", threadId="removed", format="json") == "null"
+                assert (await first.call_tool("chollometro_get_deal", {"threadId": "removed"})).isError
+                assert (await first.call_tool("chollometro_get_deal", {"threadId": "missing", "format": "json"})).isError
+                blocked = await first.call_tool("chollometro_clean_url", {"threadId": "blocked"})
+                assert blocked.isError and "merchant.example HTTP 403" in blocked.content[0].text
+                assert await call(first, "clean_url", threadId="location") == "https://shop.example/item?sku=12"
                 assert (await first.call_tool("chollometro_get_deal", {"threadId": "error"})).isError
                 assert (await first.call_tool("chollometro_get_deal", {})).isError
             else:
-                deals = json.loads(await call(first, "hot_deals", limit=5, format="json"))
-                assert deals
-                deal = deals[0]
-                ident = str(deal["threadId"])
-                assert ident and deal["title"]
-                detail = json.loads(await call(first, "get_deal", threadId=ident, format="json"))
-                assert str(detail["threadId"]) == ident and "description" in detail and "price" in detail
-                assert isinstance(json.loads(await call(first, "get_comments", threadId=ident, limit=2, format="json")), list)
-                merchant_url = urlsplit(await call(first, "clean_url", threadId=ident))
-                assert merchant_url.scheme in ("http", "https") and merchant_url.netloc
-                assert not (merchant_url.hostname == "www.chollometro.com" and merchant_url.path.startswith("/visit/thread/"))
-                results = json.loads(await call(first, "search_deals", query="portátil", format="json"))
-                assert isinstance(results, list) and results
-                assert all(item["id"] and item["title"] and item["url"] for item in results)
+                await live_checks(first)
     asyncio.run(exercise())
     if mode == "offline":
         processes = [line.split()[-1] for line in docker("top", name, "-eo", "pid,comm").splitlines()[1:]]

@@ -130,7 +130,7 @@ class Provider:
             response.raise_for_status()
             return response
         except httpx.HTTPStatusError as exc:
-            raise ProviderError(f"Chollometro HTTP {exc.response.status_code}") from exc
+            raise ProviderError(f"{exc.response.url.host} HTTP {exc.response.status_code}") from exc
         except httpx.RequestError as exc:
             raise ProviderError(f"Chollometro request failed: {type(exc).__name__}") from exc
 
@@ -172,8 +172,8 @@ class Provider:
     async def detail(self, thread_id):
         data = await self.graphql(DETAIL, {"threadId": {"eq": thread_id}})
         deal = data.get("thread")
-        if not isinstance(deal, dict):
-            raise ProviderError("Deal not found or invalid provider response")
+        if "thread" not in data or (deal is not None and not isinstance(deal, dict)):
+            raise ProviderError("Invalid deal response")
         return deal
 
     async def comments(self, thread_id, limit=20):
