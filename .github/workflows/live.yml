@@ -1,0 +1,27 @@
+name: Live integration
+on:
+  workflow_dispatch:
+  push:
+    branches: ['feat/**', 'fix/**', 'refactor/**']
+permissions:
+  contents: read
+jobs:
+  live:
+    # Explicit opt-in before the workflow reaches main, and for API clients
+    # without workflow dispatch support. No live calls on ordinary commits.
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[live-test]')
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements-test.txt && pip check
+      - run: CHOLLOMETRO_TEST_MODE=live python -m pytest -v -rP tests/test_http.py

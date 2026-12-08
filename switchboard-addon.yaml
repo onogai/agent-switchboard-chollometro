@@ -1,0 +1,10 @@
+schema: 2
+id: chollometro
+name: Chollometro
+compose: compose.addon.yaml
+service: chollometro
+services: chollometro
+state_dirs: config
+mcp_auth: none
+mcp_port: 8777
+mcp_path: /mcp
