@@ -7,6 +7,26 @@ Reference: [gek0v/chollometro-cli 56892d88183c6fcef2834abe7873393f1e43c4a6](http
 
 `chollometro_get_deals(threadIds=["123","456"])` returns one compact JSON text result with full plain-text descriptions and item-level errors in input order. Up to 50 IDs, at most 200,000 serialized characters; an oversized result is an explicit tool error, never truncated. The add-on groups distinct IDs in sequential GraphQL alias queries of at most 30; no pagination, merchant fetch or cache. See [R2 CR](docs/change-requests/agent-api-r2.md).
 
+## Native deployment (R1.3)
+
+Integrated: `./switchboard addon install https://github.com/onogai/agent-switchboard-chollometro.git`
+from the Switchboard checkout. Approve the required tools and grants in Manager.
+Standalone: clone with `git clone --recurse-submodules https://github.com/onogai/agent-switchboard-chollometro.git`,
+then run `./install_standalone.sh` as a non-root Docker operator. After
+updates, run `git submodule update --init --recursive`.
+
+Both entry points use the same pinned Shared deployment helpers. Integrated
+deployment publishes no host port. Standalone listens at
+`http://127.0.0.1:8777/mcp` and defaults to
+`$HOME/.local/share/switchboard-addons/chollometro`.
+The existing read-only config directory is retained; the application needs
+no database or credential. Production migration is handled separately.
+
+Run `SWITCHBOARD_TEST_DEPLOYMENT_DOCKER=1 python3 tests/smoke_deployment.py`
+on an isolated Docker host for the real installer and local MCP checks.
+The existing offline fixture suite exercises successful provider calls; the
+unmodified deployed server is tested using discovery and local validation only.
+
 ## Tests (Linux Python 3.12 and Docker, same commands on Lima ARM64)
 ```sh
 python -m venv .venv
@@ -26,4 +46,7 @@ CI runs unit and deterministic Docker/MCP integration on hosted Linux x64 and AR
 Live integration is separate, explicitly opt-in: use Actions → Live integration → Run workflow (available once the workflow is on main), or include `[live-test]` in the head commit message of a push to a feat/, fix/ or refactor/ branch. Both hosted architectures run the same live suite without credentials. A skipped live job is not acceptance evidence. If a hosted IP is rejected, record the failure and run the same test from Lima; do not introduce a bypass. No runner or installation on production is required.
 
 ## Staging and release
-Use the schema-2 manifest with the current Core installer in a disposable environment. Verify source ID chollometro, existing grants, routing, six tools and get_deal(format="json"). Record whether the installer supports changing repository origin for an existing managed add-on. Before any separately authorized production cutover, verify replacement and rollback on staging (restore previous pinned origin/commit and source registration, or restore the pre-cutover VM snapshot). Do not run a production Task as a smoke test. Independent review, successful ARM64 offline/live tests and Core smoke are release gates.
+The native R1.3 package does not support the legacy installer. Core acceptance
+uses the pinned package on a disposable Docker host. Production cutover and
+preservation of existing grants are handled separately by the Switchboard
+migration procedure. Live external checks remain separate and opt-in.
