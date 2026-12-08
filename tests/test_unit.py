@@ -5,7 +5,7 @@ import httpx
 import pytest
 
 from chollometro.provider import BASE, Provider, ProviderError, clean_url, parse_search
-from chollometro.serialization import comments_toon, deals_toon, detail_toon, json_text, search_toon
+from chollometro.serialization import MAX_BATCH_CHARS, batch_json, comments_toon, deals_toon, detail_toon, json_text, search_toon
 from tests.fixtures import COMMENT, DEAL, DETAIL, HTML, SEARCH, response
 
 
@@ -85,4 +85,57 @@ def test_graphql_error():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
             with pytest.raises(ProviderError, match="GraphQL"):
                 await Provider(http).hot()
+    asyncio.run(exercise())
+
+
+def test_batch_projection_and_bounds():
+    deal = {**DETAIL, "threadId": "123", "price": 0, "temperature": 0,
+            "nextBestPrice": None, "voucherCode": "", "isExpired": False,
+            "merchant": None, "description": "<p>Uno &amp; dos</p><p>Tres<img src='secret'></p>"
+            "<script>hidden</script><style>hidden</style><p>" + "ñ" * 4000 + "</p>"}
+    result = json.loads(batch_json([deal]))["deals"][0]
+    assert result == {"threadId": "123", "title": DETAIL["title"], "price": 0,
+                      "nextBestPrice": None, "temperature": 0, "merchant": None,
+                      "voucherCode": "", "isExpired": False, "url": BASE + DETAIL["url"],
+                      "description": "Uno & dos Tres " + "ñ" * 4000}
+    assert json.loads(batch_json([{**deal, "url": None, "description": None}]))["deals"][0]["url"] is None
+    assert json.loads(batch_json([{**deal, "url": "https://other.example/item", "description": None}]))["deals"][0]["url"] is None
+    assert json.loads(batch_json([{**deal, "description": None}]))["deals"][0]["description"] is None
+    empty = {**deal, "description": ""}
+    length = MAX_BATCH_CHARS - len(batch_json([empty]))
+    assert len(batch_json([{**empty, "description": "ñ" * length}])) == MAX_BATCH_CHARS
+    with pytest.raises(ProviderError, match="200000 characters"):
+        batch_json([{**empty, "description": "ñ" * (length + 1)}])
+
+
+def test_batch_provider():
+    async def exercise():
+        requests = []
+        def handler(request):
+            if request.url.path == "/graphql":
+                requests.append(json.loads(request.content))
+            return response(request)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            p = Provider(http)
+            for invalid in ([], [""] , [" "], ["123"] * 51):
+                with pytest.raises(ProviderError, match="1–50"):
+                    await p.batch_details(invalid)
+            assert not requests
+            ids = ["123", "removed", "mismatch", "alias-error", "invalid", "missing", "123", "456"]
+            items = await p.batch_details(ids)
+            assert [item["threadId"] for item in items] == ids
+            assert items[0] == items[6] == DETAIL
+            assert all("error" in items[i] for i in (1, 2, 3, 4, 5))
+            assert "private provider detail" not in str(items)
+            assert items[-1]["title"] == DETAIL["title"]
+            assert len(requests) == 1 and len(requests[0]["variables"]) == 7
+            ids = [str(i) for i in range(1, 51)]
+            items = await p.batch_details(ids)
+            assert [item["threadId"] for item in items] == ids
+            assert [len(r["variables"]) for r in requests] == [7, 30, 20]
+            assert all("id0" in r["variables"] for r in requests)
+            for bad in (["global"], ["missing"], ["123", "unscoped"]):
+                with pytest.raises(ProviderError, match="GraphQL"):
+                    await p.batch_details(bad)
+            assert (await p.batch_details(["removed"])) == [{"threadId": "removed", "error": "Deal not found"}]
     asyncio.run(exercise())
