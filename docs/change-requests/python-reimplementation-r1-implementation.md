@@ -37,3 +37,13 @@ Use a disposable existing Core installation with the same version as the target 
 4. Restore the pre-replacement VM snapshot and verify baseline origin/commit, approvals/grants and routed call again. Record rollback evidence. No production Task or change.
 
 Independent review should focus on CR R1–R5/A1–A5, real contract regressions, lifecycle, request/redirect semantics and tests rather than new features. Keep the PR unmerged pending review and A5. Production cutover requires separate authorization.
+
+## Independent review follow-up — 2026-12-08
+
+[Independent review](python-reimplementation-r1-code-review.md) approved architecture, no P0/P1. The approved follow-up is implemented at `fbcb785bcf2f612588a15f54f2150480da5b7782`:
+- F1: explicit GraphQL thread:null produces successful JSON text null; missing field and invalid shape still fail; TOON null is an explicit tool error. Unit and container regression checks.
+- F2: HTTP status error identifies the actual response host, without full URL. Tests exercise external 403 without Location and existing Location fallback. No redirect behavior change or refusal bypass.
+- T1: live checks report per-tool PASS/FAIL; search runs independently of other checks, and any failure fails the suite. Detail/comments/URL checks require a current hot deal ID and report BLOCKED if hot fails. Verify representative detail price, description, status and expiration types.
+- T2/T3 deferred by agreement. No architecture, deployment or tool schema changes.
+- Candidate [CI 48036935527](https://github.com/onogai/agent-switchboard-chollometro/actions/runs/48036935527), [live 48036925678](https://github.com/onogai/agent-switchboard-chollometro/actions/runs/48036925678). Unit checks passed on both architectures at time of writing; consult job conclusions for remaining checks.
+- A5 still requires disposable Core staging execution, including grants and rollback. No merge or production changes.
