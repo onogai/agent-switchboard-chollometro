@@ -24,6 +24,33 @@ def response(request):
         assert "xsrf_t=" in request.headers["cookie"]
         body = json.loads(request.content)
         query, variables = body["query"], body["variables"]
+        if "BatchDetails" in query:
+            assert len(variables) <= 30
+            data, errors = {}, []
+            for i, (name, value) in enumerate(variables.items()):
+                assert name == f"id{i}" and f"d{i}: thread(threadId: $id{i})" in query
+                ident = value["eq"]
+                alias = f"d{i}"
+                if ident == "global":
+                    return httpx.Response(200, json={"data": None, "errors": [{"message": "query failed"}]})
+                if ident == "missing":
+                    continue
+                if ident == "alias-error":
+                    data[alias] = None
+                    errors.append({"path": [alias, "description"], "message": "private provider detail"})
+                elif ident == "removed":
+                    data[alias] = None
+                elif ident == "invalid":
+                    data[alias] = []
+                elif ident == "mismatch":
+                    data[alias] = DETAIL
+                elif ident == "huge":
+                    data[alias] = {**DETAIL, "threadId": ident, "description": "x" * 200001}
+                else:
+                    data[alias] = {**DETAIL, "threadId": ident}
+            if "unscoped" in [v["eq"] for v in variables.values()]:
+                errors.append({"message": "query failed"})
+            return httpx.Response(200, json={"data": data, "errors": errors})
         if "HottestWidget" in query:
             assert variables["filter"] == {}
             return httpx.Response(200, json={"data": {"hottestWidget": {"threads": [DEAL][:variables["limit"]]}}})
@@ -41,6 +68,8 @@ def response(request):
         return httpx.Response(200, text="" if request.url.params["q"] == "empty" else HTML + HTML)
     if path == "/visit/thread/123":
         return httpx.Response(302, headers={"location": "https://merchant.example/item?tag=affiliate&sku=12"})
+    if path == "/visit/thread/upstream-blocked":
+        return httpx.Response(403)
     if path == "/visit/thread/blocked":
         return httpx.Response(302, headers={"location": "https://merchant.example/blocked?tag=affiliate"})
     if path == "/visit/thread/location":

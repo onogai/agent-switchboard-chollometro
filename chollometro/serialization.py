@@ -1,8 +1,13 @@
 """Legacy JSON and TOON text layout."""
 import json
 import re
+from urllib.parse import urljoin, urlsplit
 
-from .provider import BASE, price, temperature
+from bs4 import BeautifulSoup
+
+from .provider import BASE, ProviderError, price, temperature
+
+MAX_BATCH_CHARS = 200_000
 
 
 def json_text(value):
@@ -60,3 +65,49 @@ def comments_toon(items, thread_id):
         "|".join((str(c["commentId"]), (c.get("user") or {}).get("username") or "Anónimo",
                   c.get("createdAt") or "", text(c.get("content")).replace("|", "/"))) for c in items
     ])
+
+def plain_description(value):
+    if value is None:
+        return None
+    soup = BeautifulSoup(value, "html.parser")
+    for tag in soup(["script", "style"]):
+        tag.decompose()
+    # Separate visible blocks, not adjacent inline text (coupon codes, prices).
+    for tag in soup.find_all(["p", "div", "br", "hr", "li", "ul", "ol", "dl", "dt", "dd",
+                              "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "tr", "td", "th",
+                              "section", "article", "figure", "figcaption"]):
+        tag.insert_before(" ")
+        tag.insert_after(" ")
+    return " ".join(soup.get_text().split())
+
+
+def offer_url(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        absolute = urljoin(BASE + "/", value)
+        parsed = urlsplit(absolute)
+        if parsed.scheme in ("http", "https") and parsed.hostname in ("chollometro.com", "www.chollometro.com"):
+            return absolute
+    except ValueError:
+        pass
+    return None
+
+
+def batch_json(deals):
+    items = []
+    for deal in deals:
+        if "error" in deal:
+            items.append(deal)
+            continue
+        item = {key: deal.get(key) for key in ("threadId", "title", "price", "nextBestPrice",
+                                               "temperature", "voucherCode", "isExpired")}
+        item["threadId"] = str(item["threadId"])
+        item["merchant"] = (deal.get("merchant") or {}).get("merchantName")
+        item["url"] = offer_url(deal.get("url"))
+        item["description"] = plain_description(deal.get("description"))
+        items.append(item)
+    result = json.dumps({"deals": items}, ensure_ascii=False, separators=(",", ":"))
+    if len(result) > MAX_BATCH_CHARS:
+        raise ProviderError(f"Batch response exceeds {MAX_BATCH_CHARS} characters; request fewer IDs")
+    return result

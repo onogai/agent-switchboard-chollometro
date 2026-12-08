@@ -25,6 +25,9 @@ COMMENTS = """query GetThreadComments($threadId: IDFilter!, $limit: Int) {
         items { commentId content createdAt user { username } }
     }
 }"""
+BATCH_SIZE = 30
+MAX_DEALS = 50
+BATCH_FIELDS = "threadId title url price nextBestPrice temperature voucherCode isExpired merchant { merchantName } description"
 TRACKING = set("tag ascsubtag smid ref ref_ affid click_id utm_source utm_medium utm_campaign utm_content utm_term fbclid gclid".split())
 
 
@@ -145,7 +148,7 @@ class Provider:
                           if c.name == "xsrf_t" and c.domain.lstrip(".") in ("www.chollometro.com", "chollometro.com")), "")
             self._xsrf = unquote(token).replace('"', "")
 
-    async def graphql(self, query, variables):
+    async def _graphql_response(self, query, variables):
         await self.init_session()
         response = await self.request("POST", BASE + "/graphql", json={"query": query, "variables": variables},
                                       headers={"accept": "application/json, text/plain, */*",
@@ -158,7 +161,13 @@ class Provider:
             body = response.json()
         except ValueError as exc:
             raise ProviderError("Invalid GraphQL JSON response") from exc
-        if not isinstance(body, dict) or body.get("errors") or not isinstance(body.get("data"), dict):
+        if not isinstance(body, dict) or not isinstance(body.get("data"), dict):
+            raise ProviderError("GraphQL returned errors or no data")
+        return body
+
+    async def graphql(self, query, variables):
+        body = await self._graphql_response(query, variables)
+        if body.get("errors"):
             raise ProviderError("GraphQL returned errors or no data")
         return body["data"]
 
@@ -175,6 +184,46 @@ class Provider:
         if "thread" not in data or (deal is not None and not isinstance(deal, dict)):
             raise ProviderError("Invalid deal response")
         return deal
+
+    async def batch_details(self, thread_ids):
+        """One or two sequential alias queries, preserving request order."""
+        if not 1 <= len(thread_ids) <= MAX_DEALS or any(not ident.strip() for ident in thread_ids):
+            raise ProviderError(f"Supply 1–{MAX_DEALS} nonempty thread IDs")
+        unique = list(dict.fromkeys(thread_ids))
+        results = {}
+        for start in range(0, len(unique), BATCH_SIZE):
+            ids = unique[start:start + BATCH_SIZE]
+            variables = {f"id{i}": {"eq": ident} for i, ident in enumerate(ids)}
+            declarations = ", ".join(f"$id{i}: IDFilter!" for i in range(len(ids)))
+            aliases = {f"d{i}": ident for i, ident in enumerate(ids)}
+            fields = " ".join(f"{alias}: thread(threadId: $id{i}) {{ {BATCH_FIELDS} }}"
+                              for i, alias in enumerate(aliases))
+            body = await self._graphql_response(f"query BatchDetails({declarations}) {{ {fields} }}", variables)
+            data = body["data"]
+            failed = set()
+            errors = body.get("errors") or []
+            if not isinstance(errors, list):
+                raise ProviderError("Invalid GraphQL batch errors")
+            for error in errors:
+                path = error.get("path") if isinstance(error, dict) else None
+                if not isinstance(path, list) or not path or not isinstance(path[0], str) or path[0] not in aliases:
+                    raise ProviderError("GraphQL batch query failed")
+                failed.add(path[0])
+            if not any(alias in data for alias in aliases):
+                raise ProviderError("Invalid GraphQL batch response")
+            for alias, ident in aliases.items():
+                deal = data.get(alias)
+                if alias in failed:
+                    results[ident] = {"threadId": ident, "error": "Provider error for deal"}
+                elif alias not in data:
+                    results[ident] = {"threadId": ident, "error": "Missing deal response"}
+                elif deal is None:
+                    results[ident] = {"threadId": ident, "error": "Deal not found"}
+                elif not isinstance(deal, dict) or str(deal.get("threadId")) != ident:
+                    results[ident] = {"threadId": ident, "error": "Invalid or mismatched deal response"}
+                else:
+                    results[ident] = deal
+        return [results[ident] for ident in thread_ids]
 
     async def comments(self, thread_id, limit=20):
         data = await self.graphql(COMMENTS, {"threadId": {"eq": thread_id}, "limit": limit})

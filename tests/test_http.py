@@ -3,6 +3,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 import tempfile
@@ -21,6 +22,7 @@ TOOLS = {
     "chollometro_hot_deals": ({"limit", "minTemp", "format"}, set()),
     "chollometro_search_deals": ({"query", "page", "hideExpired", "format"}, {"query"}),
     "chollometro_get_deal": ({"threadId", "format"}, {"threadId"}),
+    "chollometro_get_deals": ({"threadIds"}, {"threadIds"}),
     "chollometro_get_comments": ({"threadId", "limit", "format"}, {"threadId"}),
     "chollometro_clean_url": ({"threadId"}, {"threadId"}),
 }
@@ -98,7 +100,7 @@ async def contract(client):
     tools = (await client.list_tools()).tools
     assert {t.name for t in tools} == set(TOOLS)
     expected_types = {"limit": "number", "minTemp": "number", "page": "number",
-                      "hideExpired": "boolean", "query": "string", "threadId": "string", "format": "string"}
+                      "hideExpired": "boolean", "query": "string", "threadId": "string", "format": "string", "threadIds": "array"}
     defaults = {"page": 1, "hideExpired": True, "format": "toon"}
     for tool in tools:
         props, required = TOOLS[tool.name]
@@ -117,6 +119,9 @@ async def contract(client):
             else:
                 assert schema["type"] == expected_types[key]
             assert schema.get("description")
+            if key == "threadIds":
+                assert schema["minItems"] == 1 and schema["maxItems"] == 50
+                assert schema["items"]["type"] == "string" and schema["items"]["minLength"] == 1
             if key in defaults:
                 assert schema["default"] == defaults[key]
         if "limit" in props:
@@ -128,7 +133,25 @@ async def contract(client):
             assert schema["default"] == "toon"
 
 
-async def live_checks(client):
+async def merchant_check(client, ident):
+    result = await client.call_tool("chollometro_clean_url", {"threadId": ident})
+    assert result.structuredContent is None
+    assert len(result.content) == 1 and result.content[0].type == "text"
+    value = result.content[0].text
+    if result.isError:
+        match = re.fullmatch(r"Error executing tool chollometro_clean_url: ([a-zA-Z0-9.-]+) HTTP 403", value)
+        if match:
+            host = match[1].lower().rstrip(".")
+            if host != "chollometro.com" and not host.endswith(".chollometro.com"):
+                return f"EXTERNAL LIMITATION ({host} HTTP 403)"
+        raise AssertionError(value)
+    url = urlsplit(value)
+    assert url.scheme in ("http", "https") and url.netloc
+    assert not (url.hostname == "www.chollometro.com" and url.path.startswith("/visit/thread/"))
+    return "PASS"
+
+
+async def live_checks(client, container_name):
     failures = []
 
     async def check(name, run):
@@ -138,7 +161,7 @@ async def live_checks(client):
             failures.append(f"{name}: {exc}")
             print(f"{name}: FAIL")
             return None
-        print(f"{name}: PASS")
+        print(f"{name}: {value if name == 'clean_url' else 'PASS'}")
         return value
 
     async def hot():
@@ -147,7 +170,7 @@ async def live_checks(client):
         deal = deals[0]
         ident = str(deal["threadId"])
         assert deal["threadId"] and ident and deal["title"]
-        return ident
+        return list(dict.fromkeys(str(d["threadId"]) for d in deals))
 
     async def detail():
         deal = json.loads(await call(client, "get_deal", threadId=ident, format="json"))
@@ -165,17 +188,44 @@ async def live_checks(client):
         assert all(item["id"] and item["title"] and item["url"] for item in results)
 
     async def merchant():
-        url = urlsplit(await call(client, "clean_url", threadId=ident))
-        assert url.scheme in ("http", "https") and url.netloc
-        assert not (url.hostname == "www.chollometro.com" and url.path.startswith("/visit/thread/"))
+        return await merchant_check(client, ident)
 
-    ident = await check("hot_deals", hot)
-    if ident:
+    async def batch():
+        selected = ids[:3]
+        assert len(selected) >= 2
+        def graphql_count():
+            logs = subprocess.check_output(["docker", "logs", container_name], stderr=subprocess.STDOUT, text=True)
+            return logs.count("HTTP Request: POST https://www.chollometro.com/graphql")
+        before = graphql_count()
+        raw = await call(client, "get_deals", threadIds=selected)
+        batched = graphql_count() - before
+        entries = json.loads(raw)["deals"]
+        assert [d["threadId"] for d in entries] == selected
+        assert all("error" not in d for d in entries), entries
+        assert batched == 1, batched
+        baseline_chars = 0
+        before = graphql_count()
+        for item in entries:
+            single = await call(client, "get_deal", threadId=item["threadId"], format="json")
+            baseline_chars += len(single)
+            legacy = json.loads(single)
+            assert str(legacy["threadId"]) == item["threadId"]
+            assert legacy["title"] == item["title"]
+            assert (legacy.get("merchant") or {}).get("merchantName") == item["merchant"]
+        individual = graphql_count() - before
+        assert individual == len(selected), individual
+        print(f"batch comparison: {len(selected)} deals, HTTP {individual} -> {batched}, "
+              f"characters {baseline_chars} -> {len(raw)}")
+
+    ids = await check("hot_deals", hot)
+    if ids:
+        ident = ids[0]
+        await check("get_deals", batch)
         await check("get_deal", detail)
         await check("get_comments", comments)
         await check("clean_url", merchant)
     else:
-        for name in ("get_deal", "get_comments", "clean_url"):
+        for name in ("get_deal", "get_comments", "clean_url", "get_deals"):
             print(f"{name}: BLOCKED (no current thread ID)")
     await check("search_deals", search)
     assert not failures, "\n".join(failures)
@@ -206,11 +256,31 @@ def test_container(container):
                 assert (await first.call_tool("chollometro_get_deal", {"threadId": "missing", "format": "json"})).isError
                 blocked = await first.call_tool("chollometro_clean_url", {"threadId": "blocked"})
                 assert blocked.isError and "merchant.example HTTP 403" in blocked.content[0].text
+                assert await merchant_check(first, "blocked") == "EXTERNAL LIMITATION (merchant.example HTTP 403)"
+                assert await merchant_check(first, "123") == "PASS"
+                with pytest.raises(AssertionError, match=r"www\.chollometro\.com HTTP 403"):
+                    await merchant_check(first, "upstream-blocked")
                 assert await call(first, "clean_url", threadId="location") == "https://shop.example/item?sku=12"
                 assert (await first.call_tool("chollometro_get_deal", {"threadId": "error"})).isError
                 assert (await first.call_tool("chollometro_get_deal", {})).isError
+                ids = ["123", "removed", "mismatch", "alias-error", "123"]
+                raw = await call(first, "get_deals", threadIds=ids)
+                entries = json.loads(raw)["deals"]
+                assert [d["threadId"] for d in entries] == ids
+                assert entries[0] == entries[-1]
+                assert entries[0]["description"] == "x" * 550
+                assert entries[0]["url"] == SEARCH["url"]
+                assert entries[0]["merchant"] == "Tienda"
+                assert all("error" in d for d in entries[1:4])
+                assert raw == json.dumps({"deals": entries}, ensure_ascii=False, separators=(",", ":"))
+                ids = [str(i) for i in range(1, 51)]
+                assert [d["threadId"] for d in json.loads(await call(first, "get_deals", threadIds=ids))["deals"]] == ids
+                for invalid in ([], [""] , [" "] , ["123"] * 51, ["global"]):
+                    assert (await first.call_tool("chollometro_get_deals", {"threadIds": invalid})).isError
+                oversized = await first.call_tool("chollometro_get_deals", {"threadIds": ["huge"]})
+                assert oversized.isError and "200000 characters" in oversized.content[0].text
             else:
-                await live_checks(first)
+                await live_checks(first, name)
     asyncio.run(exercise())
     if mode == "offline":
         processes = [line.split()[-1] for line in docker("top", name, "-eo", "pid,comm").splitlines()[1:]]

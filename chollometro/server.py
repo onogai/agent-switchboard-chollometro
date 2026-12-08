@@ -9,8 +9,8 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 from starlette.responses import JSONResponse
 
-from .provider import HEADERS, Provider, ProviderError
-from .serialization import comments_toon, deals_toon, detail_toon, json_text, search_toon
+from .provider import HEADERS, MAX_DEALS, Provider, ProviderError
+from .serialization import batch_json, comments_toon, deals_toon, detail_toon, json_text, search_toon
 
 FORMAT = Annotated[Literal["json", "toon"], Field(description="Formato de salida ('json' o 'toon').")]
 HOT_FORMAT = Annotated[Literal["json", "toon"], Field(description="Formato de serialización: 'json' estructurado o 'toon' ultra-compacto.")]
@@ -53,6 +53,15 @@ def create_app(transport=None):
         if deal is None and format == "toon":
             raise ProviderError("Deal not found")
         return json_text(deal) if format == "json" else detail_toon(deal)
+
+    @mcp.tool(annotations=READ_ONLY, structured_output=False)
+    async def chollometro_get_deals(
+        threadIds: Annotated[list[Annotated[str, Field(min_length=1)]],
+                             Field(min_length=1, max_length=MAX_DEALS, description="IDs de los chollos (1–50).")],
+    ) -> str:
+        """Obtiene varios chollos en un JSON compacto con descripciones completas en texto plano.
+        Conserva el orden; los chollos no disponibles incluyen un error individual."""
+        return batch_json(await provider.batch_details(threadIds))
 
     @mcp.tool(annotations=READ_ONLY, structured_output=False)
     async def chollometro_clean_url(
