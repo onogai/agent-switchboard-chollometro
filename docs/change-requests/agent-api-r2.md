@@ -36,3 +36,7 @@ First verify GraphQL aliases using actual anonymous public deal IDs and the exis
 ## Follow-on experiment (separate from tool implementation)
 
 RSS source stores URLs, but get_headlines omits them. Compare adding optional include_url versus a selected-ID metadata lookup without article fetch; do not change RSS contracts in this repository. Compare the old and new Task on the same captured headlines/profile and offer data, without Telegram delivery or checkpoint ACK. Record tool/inference turns, total/cached/uncached tokens, latency, recommendation quality and important omitted conditions. No production Task change until reviewed. Scanner, state, checkpoints, subscriptions, webhooks and merchant resolver optimization are out of scope.
+
+## Upstream probe — initial evidence, 2026-12-08
+
+[Run 48153914373](https://github.com/onogai/agent-switchboard-chollometro/actions/runs/48153914373), `bbc931352e364d8381fa34fd867da76120ec6418`: HTTP 200 and matching IDs for 2, 5 and 15 aliases in a single request; raw JSON data respectively 48,860, 57,469 and 117,740 characters. `hot(50)` returned 16 distinct IDs, so 30/50 aliases were not exercised in this run. Mixed valid/zero-ID query returned HTTP 200, no GraphQL errors, but at least one mismatched result; zero is not a valid test of absent-thread semantics. Exact ID verification is required; never pass through an unrelated offer. A second bounded probe uses a large positive ID and current hot/search results to test larger batches and report approximate cleaned sizes. No runtime changes.
