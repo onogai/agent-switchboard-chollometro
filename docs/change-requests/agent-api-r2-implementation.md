@@ -24,3 +24,14 @@ Candidate: `3d61373999b6875fe5eaa66d675ec2beda2d50ac`. Change Request: [agent-ap
 ## Remaining work
 
 Independent review; Core staging/discovery/grants/route and R1 rollback gates; RSS URL strategy and controlled Task comparison (actual inference turns/tokens, latency, recommendation quality). The live experiment measures HTTP count and serialized characters, not actual inference token savings or production latency. No merge, production deployment, Task changes, RSS changes or production ACK/delivery. R1 external merchant HTTP 403 remains an accepted provider limitation despite the successful current sample.
+
+## Independent review follow-up — 2026-12-08
+
+[Independent review](agent-api-r2-code-review.md): architecture approved; no P0/P1. The two localized P2 findings were addressed in `0e23597f2f67f0dc88d89fe12b9e70b27766e0c9`:
+- Plain-text description extraction now separates block/list/line-break elements rather than every text node. Adjacent inline coupon/price fragments retain their original spacing; regression checks cover these examples.
+- Live merchant smoke distinguishes an explicit external HTTP 403 from unexpected errors (including Chollometro's own 403). It reports the external limitation without making R2 batch acceptance depend on merchant access. Deterministic container checks exercise successful URL resolution, external refusal and upstream refusal. Runtime URL resolver unchanged.
+- Optional additional chunk/error tests deferred by agreement; existing coverage retained. No contract, batching, dependency or deployment changes.
+
+[CI 48163166034](https://github.com/onogai/agent-switchboard-chollometro/actions/runs/48163166034): 7 unit tests and offline Docker/MCP suite PASS on x64 and ARM64. [Live 48163153507](https://github.com/onogai/agent-switchboard-chollometro/actions/runs/48163153507): all six checks PASS on both architectures. Current sample of three deals: 3 -> 1 GraphQL requests; 12,536 -> 8,164 characters (34.9% smaller); different offer sample from previous run, not a paired comparison between candidates. No live merchant refusal in this run; classification verified by mocks.
+
+R2 implementation and independent review follow-up complete. Core staging and rollback, release authorization and controlled Task/RSS experiment remain separate. No merge or production changes.
