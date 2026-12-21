@@ -1,5 +1,6 @@
 id: chollometro
 name: Chollometro
+icon: assets/icon.svg
 mcp_auth: none
 mcp_port: 8777
 mcp_path: /mcp
